@@ -24,6 +24,8 @@ from ortho_layer_breaker.core.exp_state_db import (
     StaleVersionConflictError,
     TargetingLeakageError,
 )
+from ortho_layer_breaker.cross_version_attribution.contracts import CrossVersionWindowRequest
+from ortho_layer_breaker.cross_version_attribution.service import CrossVersionAttributionService
 from ortho_layer_breaker.exp_verdict_ledger.service import ExpVerdictLedgerService
 from ortho_layer_breaker.exposure_window_join.service import ExposureWindowJoinService
 from ortho_layer_breaker.layer_config_registry.service import LayerConfigRegistryService
@@ -38,6 +40,17 @@ API_ROUTES_CATALOG = [
     {"method": "POST", "path": "/api/layers/publish", "description": "Publish versioned orthogonal layer config"},
     {"method": "POST", "path": "/api/route", "description": "Route online request across orthogonal layers"},
     {"method": "POST", "path": "/api/srm/evaluate", "description": "Evaluate SRM and optionally trip fallback switch"},
+    {
+        "method": "POST",
+        "path": "/api/monitor/cross-version",
+        "description": "Adjudicate cross-version attribution across a shift window and atomically trip with receipt",
+    },
+    {
+        "method": "POST",
+        "path": "/api/cross-version/evaluate",
+        "description": "Alias of /api/monitor/cross-version",
+    },
+    {"method": "GET", "path": "/api/rollback-receipts", "description": "Query atomic window rollback receipts (optional layer_id/window_id)"},
     {"method": "GET", "path": "/api/verdicts", "description": "Query routing verdicts and hash-chained trip audits"},
 ]
 
@@ -69,6 +82,10 @@ class ExpBreakerRuntime:
             srm_monitor=self.srm_monitor,
             ledger=self.ledger,
             policy=breaker_policy,
+        )
+        self.cross_version_monitor = CrossVersionAttributionService(
+            db=self.db,
+            registry=self.registry,
         )
         if config_path is not None and Path(config_path).is_file():
             self.registry.bootstrap_from_config_file(config_path)
@@ -201,6 +218,41 @@ def dispatch_exp_api(
                 "srm_report": report.to_dict(),
                 "circuit_outcome": None,
                 "join_diagnostics": join_diag,
+            }
+
+        if verb == "POST" and path in {"/api/monitor/cross-version", "/api/cross-version/evaluate"}:
+            payload = _decode_json_body(body_bytes)
+            request = CrossVersionWindowRequest.from_dict(payload)
+            enforce_override = payload.get("auto_trip")
+            enforce = None if enforce_override is None else bool(enforce_override)
+            cooldown = payload.get("cooldown_seconds")
+            result = runtime.cross_version_monitor.evaluate_window(
+                request,
+                enforce=enforce,
+                cooldown_seconds=int(cooldown) if cooldown is not None else None,
+            )
+            return int(HTTPStatus.OK), {
+                "status": "ruled",
+                "result": result.to_dict(),
+            }
+
+        if verb == "GET" and path == "/api/rollback-receipts":
+            layer_id = query.get("layer_id", [None])[0]
+            window_id = query.get("window_id", [None])[0]
+            limit = int(query.get("limit", ["100"])[0])
+            if window_id and layer_id:
+                receipt = runtime.cross_version_monitor.get_receipt(str(window_id), str(layer_id))
+                receipts = [receipt] if receipt is not None else []
+            else:
+                receipts = runtime.cross_version_monitor.list_receipts(
+                    layer_id=layer_id, limit=limit
+                )
+            chain_ok, audit_count = runtime.ledger.verify_chain()
+            return int(HTTPStatus.OK), {
+                "receipts": [item.to_dict() for item in receipts],
+                "count": len(receipts),
+                "audit_chain_verified": chain_ok,
+                "audit_entry_count": audit_count,
             }
 
         if verb == "GET" and path == "/api/verdicts":

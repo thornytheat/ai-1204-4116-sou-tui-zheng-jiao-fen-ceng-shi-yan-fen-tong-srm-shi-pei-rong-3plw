@@ -16,6 +16,7 @@ from ortho_layer_breaker.core.exp_state_db import (
     TargetingLeakageError,
     read_json_file,
 )
+from ortho_layer_breaker.cross_version_attribution.contracts import CrossVersionWindowRequest
 from ortho_layer_breaker.layer_config_registry.contracts import (
     BucketArmSpec,
     PublishLayerCommand,
@@ -34,6 +35,9 @@ def _default_config_path() -> Path:
 
 def _sample_data_path(filename: str) -> Path:
     return _project_root() / "sample_data" / filename
+
+
+CROSS_VERSION_FIXTURE = "cross_version_shift_window.json"
 
 
 def run_demo_scenario(db_path: str | Path | None = None) -> dict[str, Any]:
@@ -220,6 +224,133 @@ def run_degraded_scenario(db_path: str | Path | None = None) -> dict[str, Any]:
             temp_ctx.cleanup()
 
 
+def run_cross_version_scenario(db_path: str | Path | None = None) -> dict[str, Any]:
+    """Run the cross-version shift adjudication + atomic receipt scenario suite."""
+    temp_ctx = tempfile.TemporaryDirectory() if db_path is None else None
+    resolved_db = Path(temp_ctx.name) / "cross_version.sqlite3" if temp_ctx is not None else Path(db_path)
+    try:
+        runtime = ExpBreakerRuntime(db_path=resolved_db, config_path=_default_config_path())
+        fixture = read_json_file(_sample_data_path(CROSS_VERSION_FIXTURE))
+
+        setup_results = []
+        for item in fixture.get("setup", []):
+            result = runtime.registry.publish_from_dict(item)
+            setup_results.append(
+                {
+                    "layer_id": result.published.layer_id,
+                    "version": result.published.version,
+                    "effective_window": [
+                        result.published.effective_from,
+                        result.published.effective_to,
+                    ],
+                }
+            )
+
+        scenario_reports: list[dict[str, Any]] = []
+        replay_report: dict[str, Any] | None = None
+
+        def _table_counts(layer_id: str) -> dict[str, int]:
+            with runtime.db.read_connection() as conn:
+                versions = conn.execute(
+                    "SELECT COUNT(*) AS c FROM layer_versions WHERE layer_id = ?",
+                    (layer_id,),
+                ).fetchone()["c"]
+                audits = conn.execute(
+                    "SELECT COUNT(*) AS c FROM circuit_audit_log WHERE layer_id = ?",
+                    (layer_id,),
+                ).fetchone()["c"]
+                receipts = conn.execute(
+                    "SELECT COUNT(*) AS c FROM circuit_rollback_receipts WHERE layer_id = ?",
+                    (layer_id,),
+                ).fetchone()["c"]
+            return {"layer_versions": int(versions), "circuit_audits": int(audits), "receipts": int(receipts)}
+
+        for scenario in fixture.get("scenarios", []):
+            name = str(scenario["name"])
+            request = CrossVersionWindowRequest.from_dict(scenario["request"])
+            result = runtime.cross_version_monitor.evaluate_window(request)
+            adj = result.adjudication
+            summary: dict[str, Any] = {
+                "name": name,
+                "layer_id": request.layer_id,
+                "window_id": request.window_id,
+                "decision": adj.decision,
+                "chosen_caliber": adj.chosen_caliber,
+                "trip_recommended": adj.trip_recommended,
+                "boundary_risk": adj.boundary_risk,
+                "inspected_version": adj.inspected_version,
+                "future_versions_excluded": [item.version for item in adj.future_versions_excluded],
+                "adjusted_pooled": {
+                    "status": adj.adjusted_pooled_report.status,
+                    "chi2": round(adj.adjusted_pooled_report.chi2_stat, 4),
+                    "p_value": adj.adjusted_pooled_report.p_value,
+                },
+                "naive_current_pooled": (
+                    {
+                        "status": adj.naive_current_pooled_report.status,
+                        "chi2": round(adj.naive_current_pooled_report.chi2_stat, 4),
+                        "p_value": adj.naive_current_pooled_report.p_value,
+                    }
+                    if adj.naive_current_pooled_report is not None
+                    else None
+                ),
+                "segment_verdicts": [
+                    {
+                        "version": seg.version,
+                        "exposure_count": seg.exposure_count,
+                        "counts": seg.counts,
+                        "status": seg.report.status if seg.report else "NO_EXPOSURE",
+                        "p_value": (
+                            round(seg.report.p_value, 6) if seg.report else None
+                        ),
+                        "srm_detected": bool(seg.report and seg.report.srm_detected),
+                    }
+                    for seg in adj.segments
+                ],
+                "basis_codes": list(adj.basis_codes),
+                "adjudication_digest": adj.adjudication_digest,
+                "receipt": result.receipt.to_dict() if result.receipt is not None else None,
+                "table_counts": _table_counts(request.layer_id),
+            }
+            scenario_reports.append(summary)
+
+            if scenario.get("retry"):
+                retry_result = runtime.cross_version_monitor.evaluate_window(request)
+                retry_receipt = retry_result.receipt
+                replay_report = {
+                    "name": f"{name}__same_window_retry",
+                    "decision": retry_result.adjudication.decision,
+                    "receipt_status": retry_receipt.status if retry_receipt else None,
+                    "replayed": bool(retry_receipt and retry_receipt.replayed),
+                    "same_receipt_id": bool(
+                        result.receipt
+                        and retry_receipt
+                        and result.receipt.receipt_id == retry_receipt.receipt_id
+                    ),
+                    "same_new_version": bool(
+                        result.receipt
+                        and retry_receipt
+                        and result.receipt.new_version == retry_receipt.new_version
+                    ),
+                    "receipt": retry_receipt.to_dict() if retry_receipt else None,
+                    "table_counts": _table_counts(request.layer_id),
+                }
+
+        chain_ok, audit_count = runtime.ledger.verify_chain()
+        return {
+            "scenario": "cross-version",
+            "journal_mode": runtime.db.journal_mode(),
+            "setup_versions": setup_results,
+            "scenarios": scenario_reports,
+            "same_window_retry": replay_report,
+            "audit_chain_verified": chain_ok,
+            "audit_entry_count": audit_count,
+        }
+    finally:
+        if temp_ctx is not None:
+            temp_ctx.cleanup()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ortho-layer-breaker",
@@ -231,6 +362,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("demo", help="Run clean end-to-end routing + SRM auto-rollback demo")
     sub.add_parser("degraded", help="Run degraded anomaly suite verifying all defensive guards")
+    sub.add_parser(
+        "cross-version-demo",
+        help="Run cross-version shift adjudication + atomic idempotent receipt scenario",
+    )
+
+    xver = sub.add_parser(
+        "cross-version-monitor",
+        help="Adjudicate one cross-version monitor window from a JSON request file",
+    )
+    xver.add_argument("--payload", required=True, help="Path to CrossVersionWindowRequest JSON")
 
     pub = sub.add_parser("publish-layer", help="Publish a layer version from a JSON file")
     pub.add_argument("--payload", required=True, help="Path to layer publish JSON file")
@@ -267,9 +408,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "degraded":
         print(json.dumps(run_degraded_scenario(db_path=args.db), ensure_ascii=False, indent=2))
         return 0
+    if args.command == "cross-version-demo":
+        print(
+            json.dumps(
+                run_cross_version_scenario(db_path=args.db),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
 
     db_path = args.db or "/tmp/ortho_layer_breaker_cli.sqlite3"
     runtime = ExpBreakerRuntime(db_path=db_path, config_path=args.config)
+
+    if args.command == "cross-version-monitor":
+        payload = read_json_file(args.payload)
+        request = CrossVersionWindowRequest.from_dict(payload)
+        result = runtime.cross_version_monitor.evaluate_window(request)
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == "publish-layer":
         payload = read_json_file(args.payload)

@@ -9,9 +9,14 @@ from ortho_layer_breaker.circuit_rollback_switch.breaker_state_machine import (
     STATE_TRIPPED_FALLBACK,
     BreakerStateMachine,
 )
+from ortho_layer_breaker.circuit_rollback_switch.atomic_rollback import (
+    AtomicCircuitRollbackCoordinator,
+)
 from ortho_layer_breaker.circuit_rollback_switch.contracts import (
+    AtomicRollbackCommand,
     CircuitBreakerPolicy,
     CircuitResetCommand,
+    CircuitRollbackReceipt,
     CircuitStateSnapshot,
     CircuitTripOutcome,
 )
@@ -37,6 +42,7 @@ class CircuitRollbackSwitchService:
         ledger: ExpVerdictLedgerService,
         policy: CircuitBreakerPolicy | None = None,
     ) -> None:
+        self._db = db
         self._machine = BreakerStateMachine(db)
         self._registry = registry
         self._srm_monitor = srm_monitor
@@ -51,6 +57,22 @@ class CircuitRollbackSwitchService:
     def list_states(self) -> list[CircuitStateSnapshot]:
         """List all persisted layer circuit breaker states."""
         return self._machine.list_states()
+
+    def atomic_rollback_coordinator(self) -> AtomicCircuitRollbackCoordinator:
+        """Return the cross-table atomic, window-idempotent rollback coordinator."""
+        return AtomicCircuitRollbackCoordinator(self._db)
+
+    def commit_atomic_window_rollback(
+        self,
+        command: AtomicRollbackCommand,
+    ) -> CircuitRollbackReceipt:
+        """Commit a window rollback atomically across all tables with receipt.
+
+        Same ``idempotency_key`` retries replay the original
+        :class:`CircuitRollbackReceipt`; any failure rolls back every table and
+        retains the previous layer config.
+        """
+        return self.atomic_rollback_coordinator().commit_rollback(command)
 
     def evaluate_srm_and_enforce(
         self,

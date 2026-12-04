@@ -11,3 +11,10 @@ dependencies = []
 
 [project.scripts]
 ortho-layer-breaker = "ortho_layer_breaker.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

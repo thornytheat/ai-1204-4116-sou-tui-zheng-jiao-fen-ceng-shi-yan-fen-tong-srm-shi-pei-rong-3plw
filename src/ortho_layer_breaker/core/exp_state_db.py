@@ -134,6 +134,32 @@ CREATE TABLE IF NOT EXISTS circuit_audit_log (
 
 CREATE INDEX IF NOT EXISTS idx_circuit_audit_layer_ts
     ON circuit_audit_log (layer_id, created_ts DESC);
+
+CREATE TABLE IF NOT EXISTS circuit_rollback_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_id TEXT NOT NULL UNIQUE,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    window_id TEXT NOT NULL DEFAULT '',
+    layer_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'COMMITTED',
+    trip_id TEXT NOT NULL DEFAULT '',
+    previous_version INTEGER NOT NULL DEFAULT 0,
+    new_version INTEGER NOT NULL DEFAULT 0,
+    new_config_hash TEXT NOT NULL DEFAULT '',
+    fallback_arm_id TEXT NOT NULL DEFAULT '',
+    audit_entry_digest TEXT NOT NULL DEFAULT '',
+    chi2_stat REAL NOT NULL DEFAULT 0.0,
+    p_value REAL NOT NULL DEFAULT 1.0,
+    adjudication_digest TEXT NOT NULL DEFAULT '',
+    receipt_payload_json TEXT NOT NULL DEFAULT '{}',
+    tripped_ts INTEGER NOT NULL DEFAULT 0,
+    cooldown_until INTEGER NOT NULL DEFAULT 0,
+    committed_ts INTEGER NOT NULL,
+    created_ts INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_rollback_receipts_layer_ts
+    ON circuit_rollback_receipts (layer_id, committed_ts DESC);
 """
 
 

@@ -1,0 +1,172 @@
+{
+  "description": "Cross-version attribution adjudication fixture: mid-window weight update with pure ratio shift (no trip), real new-version defect (atomic receipt + same-window replay), future scheduled version exclusion, and cutover boundary HOLD/CONFIRM branches.",
+  "setup": [
+    {
+      "layer_id": "cross_shift_layer",
+      "layer_name": "跨版配比偏移监测层",
+      "layer_salt": "cross-shift-salt-2026-a1",
+      "expected_version": 0,
+      "effective_from": 1740000000,
+      "effective_to": 1740001800,
+      "fallback_arm_id": "ctrl_a",
+      "publish_ts": 1739999000,
+      "arms": [
+        {"arm_id": "ctrl_a", "arm_role": "control", "log_weight": 0.0, "target_ratio": 0.5},
+        {"arm_id": "treat_b", "arm_role": "treatment", "log_weight": 0.0, "target_ratio": 0.5}
+      ]
+    },
+    {
+      "layer_id": "cross_shift_layer",
+      "layer_name": "跨版配比偏移监测层",
+      "layer_salt": "cross-shift-salt-2026-a1",
+      "expected_version": 1,
+      "effective_from": 1740001800,
+      "effective_to": 1740007200,
+      "fallback_arm_id": "ctrl_a",
+      "publish_ts": 1740001700,
+      "arms": [
+        {"arm_id": "ctrl_a", "arm_role": "control", "log_weight": -0.35667494, "target_ratio": 0.7},
+        {"arm_id": "treat_b", "arm_role": "treatment", "log_weight": -1.2039728, "target_ratio": 0.3}
+      ]
+    },
+    {
+      "layer_id": "future_sched_layer",
+      "layer_name": "未来排期不抢占受检层",
+      "layer_salt": "future-sched-salt-2026-b2",
+      "expected_version": 0,
+      "effective_from": 1740000000,
+      "effective_to": 1740003600,
+      "fallback_arm_id": "ctrl_f",
+      "publish_ts": 1739998000,
+      "arms": [
+        {"arm_id": "ctrl_f", "arm_role": "control", "log_weight": 0.0, "target_ratio": 0.5},
+        {"arm_id": "treat_f", "arm_role": "treatment", "log_weight": 0.0, "target_ratio": 0.5}
+      ]
+    },
+    {
+      "layer_id": "future_sched_layer",
+      "layer_name": "未来排期不抢占受检层",
+      "layer_salt": "future-sched-salt-2026-b2",
+      "expected_version": 1,
+      "effective_from": 1740003600,
+      "effective_to": 1740010800,
+      "fallback_arm_id": "ctrl_f",
+      "publish_ts": 1740003000,
+      "arms": [
+        {"arm_id": "ctrl_f", "arm_role": "control", "log_weight": 2.1972246, "target_ratio": 0.9},
+        {"arm_id": "treat_f", "arm_role": "treatment", "log_weight": -2.1972246, "target_ratio": 0.1}
+      ]
+    },
+    {
+      "layer_id": "boundary_hold_layer",
+      "layer_name": "切流边界守卫层",
+      "layer_salt": "boundary-hold-salt-2026-c3",
+      "expected_version": 0,
+      "effective_from": 1740000000,
+      "effective_to": 1740003880,
+      "fallback_arm_id": "ctrl_h",
+      "publish_ts": 1739997000,
+      "arms": [
+        {"arm_id": "ctrl_h", "arm_role": "control", "log_weight": 0.0, "target_ratio": 0.5},
+        {"arm_id": "treat_h", "arm_role": "treatment", "log_weight": 0.0, "target_ratio": 0.5}
+      ]
+    },
+    {
+      "layer_id": "boundary_hold_layer",
+      "layer_name": "切流边界守卫层",
+      "layer_salt": "boundary-hold-salt-2026-c3",
+      "expected_version": 1,
+      "effective_from": 1740003880,
+      "effective_to": 1740009000,
+      "fallback_arm_id": "ctrl_h",
+      "publish_ts": 1740003800,
+      "arms": [
+        {"arm_id": "ctrl_h", "arm_role": "control", "log_weight": 0.0, "target_ratio": 0.5},
+        {"arm_id": "treat_h", "arm_role": "treatment", "log_weight": 0.0, "target_ratio": 0.5}
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "ratio_shift_only_no_trip",
+      "request": {
+        "layer_id": "cross_shift_layer",
+        "window_id": "win-shift-001",
+        "window_start": 1740000000,
+        "window_end": 1740003600,
+        "auto_trip": true,
+        "policy": {"alpha": 0.001, "pooled_min_sample_size": 200, "segment_min_sample_size": 50, "boundary_guard_sec": 300, "min_segment_share": 0.05},
+        "exposures": [
+          {"arm_id": "ctrl_a", "expose_ts": 1740000900, "count": 5000, "config_version": 1},
+          {"arm_id": "treat_b", "expose_ts": 1740000900, "count": 5000, "config_version": 1},
+          {"arm_id": "ctrl_a", "expose_ts": 1740002700, "count": 7000, "config_version": 2},
+          {"arm_id": "treat_b", "expose_ts": 1740002700, "count": 3000, "config_version": 2}
+        ]
+      }
+    },
+    {
+      "name": "real_defect_in_new_version_trip_and_replay",
+      "retry": true,
+      "request": {
+        "layer_id": "cross_shift_layer",
+        "window_id": "win-defect-002",
+        "window_start": 1740000000,
+        "window_end": 1740003600,
+        "auto_trip": true,
+        "policy": {"alpha": 0.001, "pooled_min_sample_size": 200, "segment_min_sample_size": 50, "boundary_guard_sec": 300, "min_segment_share": 0.05},
+        "exposures": [
+          {"arm_id": "ctrl_a", "expose_ts": 1740000900, "count": 5000, "config_version": 1},
+          {"arm_id": "treat_b", "expose_ts": 1740000900, "count": 5000, "config_version": 1},
+          {"arm_id": "ctrl_a", "expose_ts": 1740002700, "count": 7800, "config_version": 2},
+          {"arm_id": "treat_b", "expose_ts": 1740002700, "count": 2200, "config_version": 2}
+        ]
+      }
+    },
+    {
+      "name": "future_scheduled_version_excluded",
+      "request": {
+        "layer_id": "future_sched_layer",
+        "window_id": "win-future-003",
+        "window_start": 1740000000,
+        "window_end": 1740003600,
+        "auto_trip": true,
+        "exposures": [
+          {"arm_id": "ctrl_f", "expose_ts": 1740002000, "count": 1000, "config_version": 1},
+          {"arm_id": "treat_f", "expose_ts": 1740002000, "count": 1000, "config_version": 1}
+        ]
+      }
+    },
+    {
+      "name": "boundary_hold_pending_confirmation",
+      "request": {
+        "layer_id": "boundary_hold_layer",
+        "window_id": "win-boundary-hold-004",
+        "window_start": 1740000000,
+        "window_end": 1740004000,
+        "auto_trip": true,
+        "exposures": [
+          {"arm_id": "ctrl_h", "expose_ts": 1740001900, "count": 2090, "config_version": 1},
+          {"arm_id": "treat_h", "expose_ts": 1740001900, "count": 1910, "config_version": 1},
+          {"arm_id": "ctrl_h", "expose_ts": 1740003940, "count": 2090, "config_version": 2},
+          {"arm_id": "treat_h", "expose_ts": 1740003940, "count": 1910, "config_version": 2}
+        ]
+      }
+    },
+    {
+      "name": "boundary_segment_confirmed_trip",
+      "request": {
+        "layer_id": "boundary_hold_layer",
+        "window_id": "win-boundary-confirm-005",
+        "window_start": 1740000000,
+        "window_end": 1740004000,
+        "auto_trip": true,
+        "exposures": [
+          {"arm_id": "ctrl_h", "expose_ts": 1740001900, "count": 2150, "config_version": 1},
+          {"arm_id": "treat_h", "expose_ts": 1740001900, "count": 1850, "config_version": 1},
+          {"arm_id": "ctrl_h", "expose_ts": 1740003940, "count": 2150, "config_version": 2},
+          {"arm_id": "treat_h", "expose_ts": 1740003940, "count": 1850, "config_version": 2}
+        ]
+      }
+    }
+  ]
+}
